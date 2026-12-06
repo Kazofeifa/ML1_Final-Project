@@ -165,6 +165,7 @@ knnConfigurations = [Dict{String, Any}("label" => "k=$k", "n_neighbors" => k)
                      for k in [1, 3, 5, 7, 9, 11]]
 
 # Runs modelCrossValidation for every configuration of a grid and returns
+# (the list of results, the index of the configuration with the best CV accuracy)
 function crossValidateGrid(modelType::Symbol, configurations, trainX)
     results = []
     for (i, params) in enumerate(configurations)
@@ -277,9 +278,8 @@ function plotConfusionMatrix(confMatrix, title::String)
     n = length(classes)
     p = heatmap(1:n, 1:n, confMatrix, yflip=true, color=:Blues, colorbar=false,xticks=(1:n, classes), yticks=(1:n, classes),
                 xlabel="Predicted", ylabel="Real", title=title, titlefontsize=10)
-    for i in 1:n, j in 1:n
-        annotate!(p, j, i, text(string(confMatrix[i, j]), 9))
-    end
+    annotations = [(j, i, text(string(confMatrix[i, j]), 9)) for i in 1:n for j in 1:n]
+    plot!(p, annotations=annotations)
     return p
 end
 
