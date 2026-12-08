@@ -1,8 +1,19 @@
+# Helper functions used by main.jl
+# The file is divided in 4 modules:
+#   Module 1: data preparation (one-hot encoding and normalization)
+#   Module 2: neural networks (build, train and evaluate an ANN)
+#   Module 3: metrics (confusion matrix and printing of the results)
+#   Module 4: cross-validation (folds, ANN cross-validation and modelCrossValidation)
+
 
 using Flux
 using Statistics
 using Random
 
+# MODULE 1: DATA PREPARATION
+
+# One-hot encoding of the labels
+# With 2 classes it only returns one column
 function oneHotEncoding(feature::AbstractVector, classes::AbstractVector)
     @assert length(classes) >= 2 "At least two classes are required"
     @assert all(in(classes), feature) "Feature contains labels outside classes"
@@ -17,14 +28,18 @@ function oneHotEncoding(feature::AbstractVector, classes::AbstractVector)
     end
 end
 
+# If the labels are already true/false we just put them in a column
 function oneHotEncoding(feature::AbstractVector{Bool})
     return reshape(feature, :, 1)
 end
 
+# If we don't give the classes, they are taken from the data
 function oneHotEncoding(feature::AbstractVector)
     return oneHotEncoding(feature, unique(feature))
 end
 
+# Min-max normalization
+# Min and max of each column (we always compute them with the train data)
 function calculateMinMaxNormalizationParameters(dataset::AbstractArray{<:Real,2})
     min_vals = minimum(dataset, dims=1)
     max_vals = maximum(dataset, dims=1)
@@ -33,6 +48,7 @@ function calculateMinMaxNormalizationParameters(dataset::AbstractArray{<:Real,2}
     return min_vals, max_vals
 end
 
+# (x - min) / (max - min), changes the matrix directly
 function normalizeMinMax!(dataset::AbstractArray{<:Real,2},
                           normalizationParameters::NTuple{2, AbstractArray{<:Real,2}})
     @assert eltype(dataset) <: AbstractFloat "In-place normalization requires a floating-point matrix (e.g., Float32)."
@@ -43,6 +59,7 @@ function normalizeMinMax!(dataset::AbstractArray{<:Real,2},
     return dataset
 end
 
+# Same as before but returns a new matrix
 function normalizeMinMax(dataset::AbstractArray{<:Real,2},
                          normalizationParameters::NTuple{2, AbstractArray{<:Real,2}})
     newDataset = copy(dataset)
@@ -59,6 +76,7 @@ function calculateZeroMeanNormalizationParameters(dataset::AbstractArray{<:Real,
     return means, stds
 end
 
+# (x - mean) / std, changes the matrix directly
 function normalizeZeroMean!(dataset::AbstractArray{<:Real,2},
                             normalizationParameters::NTuple{2, AbstractArray{<:Real,2}})
     @assert eltype(dataset) <: AbstractFloat "In-place normalization requires a floating-point matrix (e.g., Float32)."
@@ -69,6 +87,7 @@ function normalizeZeroMean!(dataset::AbstractArray{<:Real,2},
     return dataset
 end
 
+# Same as before but returns a new matrix
 function normalizeZeroMean(dataset::AbstractArray{<:Real,2},
                            normalizationParameters::NTuple{2, AbstractArray{<:Real,2}})
     newDataset = copy(dataset)
@@ -76,6 +95,9 @@ function normalizeZeroMean(dataset::AbstractArray{<:Real,2},
     return newDataset
 end
 
+# MODULE 2: NEURAL NETWORKS
+
+# Converts the outputs of the ANN into true/false (the most probable class is true)
 function classifyOutputs(outputs::AbstractArray{<:Real,2}; threshold::Real=0.5)
     numOutputs = size(outputs, 2)
     @assert numOutputs != 2 "two output columns are not valid"
@@ -89,6 +111,7 @@ function classifyOutputs(outputs::AbstractArray{<:Real,2}; threshold::Real=0.5)
     end
 end
 
+# Accuracy = percentage of patterns classified correctly
 accuracy(outputs::AbstractArray{Bool,1}, targets::AbstractArray{Bool,1}) =
     mean(outputs .== targets)
 
@@ -104,6 +127,7 @@ end
 accuracy(outputs::AbstractArray{<:Real,2}, targets::AbstractArray{Bool,2}; threshold::Real=0.5) =
     accuracy(classifyOutputs(outputs; threshold=threshold), targets)
 
+# Builds the ANN: hidden layers with sigmoid and softmax at the output
 function buildClassANN(numInputs::Int, topology::AbstractArray{<:Int,1}, numOutputs::Int;
                        transferFunctions::AbstractArray{<:Function,1}=fill(σ, length(topology)))
     layers = Any[]
@@ -121,6 +145,7 @@ function buildClassANN(numInputs::Int, topology::AbstractArray{<:Int,1}, numOutp
     return Chain(layers...)
 end
 
+# Splits N patterns in a random way, P is the ratio that goes to the second set
 function holdOut(N::Int, P::Real)
 
     @assert N > 0
@@ -142,6 +167,8 @@ function holdOut(N::Int, P::Real)
     return trainingIndices, testIndices
 end
 
+# Trains the ANN with Adam
+# If we give a validation set it uses early stopping and returns the best network
 function trainClassANN(topology::AbstractArray{<:Int,1},
             trainingDataset::Tuple{AbstractArray{<:Real,2}, AbstractArray{Bool,2}};
             validationDataset::Tuple{AbstractArray{<:Real,2}, AbstractArray{Bool,2}}=
@@ -159,7 +186,7 @@ function trainClassANN(topology::AbstractArray{<:Int,1},
     useValidation = !isempty(validationInputs)    # early stopping only if a validation set was given
     useTest       = !isempty(testInputs)
 
-    # Flux expects one pattern per COLUMN -> transpose everything (and use Float32, Flux's native type)
+    # Flux expects one pattern per COLUMN: transpose everything (and use Float32, Flux's native type)
     trainX = Float32.(trainingInputs');    trainY = collect(trainingTargets')
     valX   = Float32.(validationInputs');  valY   = collect(validationTargets')
     testX  = Float32.(testInputs');        testY  = collect(testTargets')
@@ -223,6 +250,9 @@ function trainClassANN(topology::AbstractArray{<:Int,1},
     return (useValidation ? bestAnn : ann, trainingLosses, validationLosses, testLosses)
 end
 
+# MODULE 3: METRICS
+
+# Confusion matrix and metrics for 2 classes (true/false)
 function confusionMatrix(outputs::AbstractArray{Bool,1}, targets::AbstractArray{Bool,1})
     @assert length(outputs) == length(targets) "outputs and targets must have the same length"
 
@@ -245,7 +275,7 @@ function confusionMatrix(outputs::AbstractArray{Bool,1}, targets::AbstractArray{
         npv         = 1.0
     else
         # Otherwise the metrics are computed with their formulas. If a denominator is 0 the
-        # metric cannot be calculated and it takes the value 0 (as the statement says).
+        # metric cannot be calculated and it takes the value 0 (by definition).
         sensitivity = (TP + FN) == 0 ? 0.0 : TP / (TP + FN)
         specificity = (TN + FP) == 0 ? 0.0 : TN / (TN + FP)
         ppv         = (TP + FP) == 0 ? 0.0 : TP / (TP + FP)
@@ -261,6 +291,7 @@ function confusionMatrix(outputs::AbstractArray{Bool,1}, targets::AbstractArray{
     return (acc, errorRate, sensitivity, specificity, ppv, npv, f1, confMatrix)
 end
 
+# Same but the outputs are numbers, so first we use a threshold
 function confusionMatrix(outputs::AbstractArray{<:Real,1}, targets::AbstractArray{Bool,1}; threshold::Real=0.5)
     # Real-valued outputs are turned into booleans
     # with the threshold and the previous method does all the work.
@@ -300,6 +331,7 @@ function printMetrics(metrics, labels::AbstractArray{<:Any,1}=["Negative", "Posi
     println("F1-score:                  ", round(f1,          digits=4))
 end
 
+# Prints the confusion matrix and the metrics for 2 classes
 function printConfusionMatrix(outputs::AbstractArray{Bool,1}, targets::AbstractArray{Bool,1})
     printMetrics(confusionMatrix(outputs, targets))
 end
@@ -308,13 +340,15 @@ function printConfusionMatrix(outputs::AbstractArray{<:Real,1}, targets::Abstrac
     printMetrics(confusionMatrix(outputs, targets; threshold=threshold))
 end
 
+# Confusion matrix for more than 2 classes: each class against the rest,
+# then the weighted (or normal) average of the metrics
 function confusionMatrix(outputs::AbstractArray{Bool,2}, targets::AbstractArray{Bool,2}; weighted::Bool=true)
     @assert size(outputs, 2) == size(targets, 2) "outputs and targets must have the same number of columns"
     @assert size(outputs, 1) == size(targets, 1) "outputs and targets must have the same number of patterns"
     numClasses = size(targets, 2)
     @assert numClasses != 2 "two-column matrices are not valid: two classes are represented with ONE column"
 
-    # One column = two-class problem -> previous assignment (vectors)
+    # One column = two-class problem -> we use the version for vectors
     if numClasses == 1
         return confusionMatrix(outputs[:, 1], targets[:, 1])
     end
@@ -366,10 +400,12 @@ function confusionMatrix(outputs::AbstractArray{Bool,2}, targets::AbstractArray{
     return (acc, errorRate, sensitivityValue, specificityValue, ppvValue, npvValue, f1Value, confMatrix)
 end
 
+# Same but with the real outputs of the model
 function confusionMatrix(outputs::AbstractArray{<:Real,2}, targets::AbstractArray{Bool,2}; threshold::Real=0.5, weighted::Bool=true)
     return confusionMatrix(classifyOutputs(outputs; threshold=threshold), targets; weighted=weighted)
 end
 
+# Version with the labels as text, we also pass the list of classes
 function confusionMatrix(outputs::AbstractArray{<:Any,1}, targets::AbstractArray{<:Any,1}, classes::AbstractArray{<:Any,1}; weighted::Bool=true)
     @assert length(outputs) == length(targets) "outputs and targets must have the same length"
     # All labels must be known classes
@@ -378,6 +414,7 @@ function confusionMatrix(outputs::AbstractArray{<:Any,1}, targets::AbstractArray
     return confusionMatrix(oneHotEncoding(outputs, classes), oneHotEncoding(targets, classes); weighted=weighted)
 end
 
+# Same as before but the classes are taken from the data
 function confusionMatrix(outputs::AbstractArray{<:Any,1}, targets::AbstractArray{<:Any,1}; weighted::Bool=true)
     realClasses = unique(targets)
     @assert all([in(label, realClasses) for label in outputs]) "there are predicted labels that do not appear in the targets"
@@ -385,6 +422,7 @@ function confusionMatrix(outputs::AbstractArray{<:Any,1}, targets::AbstractArray
     return confusionMatrix(outputs, targets, classes; weighted=weighted)
 end
 
+# Print functions for more than 2 classes
 function printConfusionMatrix(outputs::AbstractArray{Bool,2}, targets::AbstractArray{Bool,2}; weighted::Bool=true)
     numClasses = size(targets, 2)
     labels = numClasses == 1 ? ["Negative", "Positive"] : ["Class $i" for i in 1:numClasses]
@@ -408,6 +446,9 @@ function printConfusionMatrix(outputs::AbstractArray{<:Any,1}, targets::Abstract
     printConfusionMatrix(outputs, targets, classes; weighted=weighted)
 end
 
+# MODULE 4: CROSS-VALIDATION
+
+# Gives a fold number (from 1 to k) to each of the N patterns
 function crossvalidation(N::Int64, k::Int64)
     @assert N >= 0 "N cannot be negative"
     @assert k > 0 "k must be positive"
@@ -417,12 +458,15 @@ function crossvalidation(N::Int64, k::Int64)
     return folds                                 
 end
 
+# Stratified version for 2 classes
 function crossvalidation(targets::AbstractArray{Bool,1}, k::Int64)
     indices = zeros(Int64, length(targets))                    
     indices[targets]   = crossvalidation(sum(targets), k)      
     indices[.!targets] .= crossvalidation(sum(.!targets), k)    
     return indices                                              
 end
+
+# Stratified version for more than 2 classes (one column per class)
 function crossvalidation(targets::AbstractArray{Bool,2}, k::Int64)
     # With a single column (two classes) the negatives are not a column of their own:
     # the vector version takes care of both classes.
@@ -436,10 +480,13 @@ function crossvalidation(targets::AbstractArray{Bool,2}, k::Int64)
     return indices                                                                       
 end
 
+# Version for labels as text
 function crossvalidation(targets::AbstractArray{<:Any,1}, k::Int64)
     return crossvalidation(oneHotEncoding(targets), k)
 end
 
+# Cross-validation of an ANN: in each fold it trains the network numExecutions times
+# and returns the mean and std of each metric
 function ANNCrossValidation(topology::AbstractArray{<:Int,1},
         dataset::Tuple{AbstractArray{<:Real,2}, AbstractArray{<:Any,1}},
         crossValidationIndices::Array{Int64,1};
@@ -542,6 +589,7 @@ function ANNCrossValidation(topology::AbstractArray{<:Int,1},
             globalConfMatrix)
 end
 
+# Reads a hyperparameter from the dictionary, or returns the default value
 function getHyperparameter(hyperparameters::Dict, name::String, default=nothing)
     if haskey(hyperparameters, name)
         return hyperparameters[name]
@@ -552,6 +600,8 @@ function getHyperparameter(hyperparameters::Dict, name::String, default=nothing)
     end
 end
 
+# Cross-validation for ANN, SVM, decision tree and kNN
+# This is the function that main.jl uses to choose the hyperparameters
 function modelCrossValidation(
         modelType::Symbol, modelHyperparameters::Dict,
         dataset::Tuple{AbstractArray{<:Real,2}, AbstractArray{<:Any,1}},

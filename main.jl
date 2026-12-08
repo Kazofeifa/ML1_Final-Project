@@ -1,4 +1,21 @@
 # Machine Learning I - Final project: Durum wheat kernel classification
+# Classes: Foreign, Starchy and Vitreous (3000 samples each, 236 features)
+#
+# We compare 4 approaches and in each one we test ANN, SVM, decision tree,
+# kNN and an ensemble:
+#   A1: min-max normalization
+#   A2: zero-mean normalization
+#   A3: PCA (95% of the variance)
+#   A4: LDA (2 components)
+# The hyperparameters are chosen with 5-fold cross-validation on the train set,
+# the test set is only used at the end
+#
+# Modules of the project:
+#   main.jl: loads the data, prepares the approaches and runs the experiments
+#   Utils/preprocessing_utils.jl: our helper functions (data preparation, neural networks,
+#   metrics and cross-validation)
+
+# Packages
 using Random
 using Statistics
 using DataFrames
@@ -10,14 +27,15 @@ import LIBSVM
 import DecisionTree
 import NearestNeighborModels
 
-# Loads MLJ models 
+# MLJ models. They are loaded before the utils file because
+# modelCrossValidation uses these names
 SVMClassifier = MLJ.@load SVC pkg=LIBSVM verbosity=0
 DTClassifier  = MLJ.@load DecisionTreeClassifier pkg=DecisionTree verbosity=0
 kNNClassifier = MLJ.@load KNNClassifier pkg=NearestNeighborModels verbosity=0
 PCAModel      = MLJ.@load PCA pkg=MultivariateStats verbosity=0
 LDAModel      = MLJ.@load LDA pkg=MultivariateStats verbosity=0
 
-# Returns the path of a folder
+# Looks for a folder next to main.jl (works with "Utils" or "utils")
 function findFolder(folderName::String)
     for candidate in (folderName, lowercase(folderName))
         path = joinpath(@__DIR__, candidate)
@@ -28,6 +46,7 @@ function findFolder(folderName::String)
     error("Folder '$folderName' not found next to main.jl")
 end
 
+# Module with our helper functions (data preparation, neural networks, metrics, cross-validation)
 include(joinpath(findFolder("Utils"), "preprocessing_utils.jl"))
 
 # Folder where all the figures are saved
@@ -61,6 +80,7 @@ bar(classes, classCounts, legend=false, title="Class distribution", ylabel="Numb
 savefig(joinpath(figuresFolder, "class_distribution.png"))
 
 # 2. Split train/test (80% / 20%)
+# Uses holdOut and crossvalidation from the utils module
 testRatio = 0.2
 trainIndices = Int[]
 testIndices  = Int[]
@@ -84,7 +104,11 @@ Random.seed!(42)
 foldIndices = crossvalidation(trainTargets, 5)
 
 
-# Definition of approaches
+# 3. Preparing the 4 approaches
+# Everything (min, max, mean, PCA, LDA) is fitted with the train set only
+# and then applied to the test set
+# Uses the normalization functions from the utils module (data preparation)
+
 # Approach1: min-max normalization of all the features
 minMaxParameters = calculateMinMaxNormalizationParameters(trainInputs)
 trainA1 = normalizeMinMax(trainInputs, minMaxParameters)
@@ -102,14 +126,14 @@ trainA3 = Float32.(MLJ.matrix(MLJ.transform(pcaMachine, MLJ.table(trainA1))))
 testA3  = Float32.(MLJ.matrix(MLJ.transform(pcaMachine, MLJ.table(testA1))))
 println("A3 (PCA): ", size(trainA1, 2), " features -> ", size(trainA3, 2), " components")
 
-# Approach4: LDA, fitted on the min-max training data (Unit 8).
+# Approach4: LDA, fitted on the min-max training data
 ldaMachine = MLJ.machine(LDAModel(), MLJ.table(Float64.(trainA1)), MLJ.categorical(trainTargets))
 MLJ.fit!(ldaMachine, verbosity=0)
 trainA4 = Float32.(MLJ.matrix(MLJ.transform(ldaMachine, MLJ.table(Float64.(trainA1)))))
 testA4  = Float32.(MLJ.matrix(MLJ.transform(ldaMachine, MLJ.table(Float64.(testA1)))))
 println("A4 (LDA): ", size(trainA1, 2), " features -> ", size(trainA4, 2), " components")
 
-# Creating figure for training data projected on the first 2 PCA components and on the 2 LDA components
+# Figure: training data on the first 2 PCA components and on the 2 LDA components
 function scatterByClass(data, title, xLabel, yLabel)
     p = plot(title=title, xlabel=xLabel, ylabel=yLabel, titlefontsize=10)
     for c in classes
@@ -129,7 +153,8 @@ approaches = [
     ("A3_PCA",      "A3: PCA 95% variance",        trainA3, testA3),
     ("A4_LDA",      "A4: LDA 2 components",        trainA4, testA4),
 ]
-# 3. Hyperparameter grids
+
+# 4. Hyperparameters that we test in each model
 
 # ANN: 8 architectures, 4 with one hidden layer and 4 with two hidden layers
 annConfigurations = [
@@ -139,7 +164,8 @@ annConfigurations = [
     for topology in ([16], [32], [64], [128], [16, 8], [32, 16], [64, 32], [128, 64])
 ]
 
-# SVM: 9 configurations with 3 kernels and several values of C.
+# SVM: 9 configurations with 3 kernels and several values of C
+# Gamma depends on the number of features, that's why this is a function
 function svmConfigurations(numFeatures::Int)
     g = 1 / numFeatures
     return [
@@ -164,7 +190,11 @@ treeConfigurations = [Dict{String, Any}("label" => "depth=$d", "max_depth" => d)
 knnConfigurations = [Dict{String, Any}("label" => "k=$k", "n_neighbors" => k)
                      for k in [1, 3, 5, 7, 9, 11]]
 
-# Runs modelCrossValidation for every configuration of a grid and returns
+# 5. Helper functions of main.jl
+# They use trainClassANN, oneHotEncoding and confusionMatrix from the utils module
+
+# Runs modelCrossValidation for every configuration and returns
+# all the results and the position of the best one (best CV accuracy)
 function crossValidateGrid(modelType::Symbol, configurations, trainX)
     results = []
     for (i, params) in enumerate(configurations)
@@ -211,7 +241,7 @@ function trainAndPredictMLJ(modelType::Symbol, params::Dict, trainX, trainY, tes
 end
 
 # Trains ANN using early stopping
-# Returns the predicted labels of testX and the loss histories.
+# Returns the predicted labels of testX and the loss histories
 function trainAndPredictANN(params::Dict, trainX, trainY, testX)
     annTrain, annValidation = holdOut(size(trainX, 1), params["validationRatio"])
     trainYOneHot = oneHotEncoding(trainY, classes)
@@ -238,6 +268,7 @@ function trainAndPredict(modelType::Symbol, params::Dict, trainX, trainY, testX)
 end
 
 # Majority voting of the predictions of several models
+# If the 3 models say something different we keep the first one (the best in CV)
 function majorityVote(predictionsPerModel)
     numPatterns = length(predictionsPerModel[1])
     votes = String[]
@@ -283,7 +314,9 @@ function plotConfusionMatrix(confMatrix, title::String)
     return p
 end
 
-# CV of the 4 techniques, final models
+# 6. Runs one approach: CV of the 4 models, final models trained with all the
+# train set, test results, ensemble and figures
+# Uses modelCrossValidation and printConfusionMatrix from the utils module
 function runApproach(shortName::String, title::String, trainX, testX)
     println("\n", "="^75)
     println(title, "  (", size(trainX, 2), " features)")
@@ -362,13 +395,13 @@ function runApproach(shortName::String, title::String, trainX, testX)
     return modelSummaries
 end
 
-# 4. Run the 4 approaches
+# 7. Run the 4 approaches
 allSummaries = []
 for (shortName, title, trainX, testX) in approaches
     push!(allSummaries, runApproach(shortName, title, trainX, testX))
 end
 
-# 5. Final comparison of all approaches
+# 8. Final comparison of all approaches
 println("\n", "="^75)
 println("FINAL SUMMARY")
 println("="^75)
