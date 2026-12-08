@@ -308,9 +308,8 @@ function plotConfusionMatrix(confMatrix, title::String)
     n = length(classes)
     p = heatmap(1:n, 1:n, confMatrix, yflip=true, color=:Blues, colorbar=false,xticks=(1:n, classes), yticks=(1:n, classes),
                 xlabel="Predicted", ylabel="Real", title=title, titlefontsize=10)
-    for i in 1:n, j in 1:n
-        annotate!(p, j, i, text(string(confMatrix[i, j]), 9))
-    end
+    annotations = [(j, i, text(string(confMatrix[i, j]), 9)) for i in 1:n for j in 1:n]
+    plot!(p, annotations=annotations)
     return p
 end
 
